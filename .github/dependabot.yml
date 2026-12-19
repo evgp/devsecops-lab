@@ -1,0 +1,13 @@
+# Keeps the SHA-pinned actions current. Pinning by SHA protects you from a
+# hijacked tag, but a pin never updates itself; Dependabot opens a PR with the
+# new SHA and the "# vX.Y.Z" comment so you review each bump like any code change.
+# pip is deliberately NOT listed: the outdated requests pin is the lab's exercise.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

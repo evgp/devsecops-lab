@@ -1,0 +1,41 @@
+# CodeQL = SAST. It builds a database of the code's data flow and queries it
+# for patterns like "user input reaches an HTML response unescaped" (XSS) or
+# "user input reaches a shell command" (command injection).
+name: CodeQL
+
+on:
+  pull_request:
+    branches: [main]
+  # Also analyse main so PR results are compared against a baseline:
+  # the PR then shows only NEW alerts instead of every alert in the repo.
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        # "actions" scans the workflow files themselves (script injection via
+        # ${{ github.event.* }}, over-broad permissions, untrusted checkouts).
+        language: [python, actions]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none # interpreted languages need no build step
+          queries: security-extended
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:${{ matrix.language }}

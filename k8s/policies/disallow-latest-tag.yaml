@@ -1,0 +1,41 @@
+# Why: ":latest" (or no tag at all, which means latest) is mutable. The same
+# manifest can run different code tomorrow, rollbacks become guesswork, and a
+# signature you verified yesterday may not cover what is pulled today.
+# Require an explicit tag, or better, a digest (@sha256:...).
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: disallow-latest-tag
+  annotations:
+    policies.kyverno.io/title: Disallow latest tag
+    policies.kyverno.io/severity: medium
+spec:
+  # Start with [Audit] in a real cluster, read the PolicyReports, then switch to Deny.
+  validationActions: [Deny]
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  # Kyverno also generates the same rule for Deployments, StatefulSets, Jobs...
+  # so you get the error at "kubectl apply", not later when the ReplicaSet fails.
+  autogen:
+    podControllers:
+      controllers: [deployments, statefulsets, daemonsets, jobs, cronjobs]
+  variables:
+    - name: allContainers
+      expression: >-
+        object.spec.containers +
+        object.spec.?initContainers.orValue([]) +
+        object.spec.?ephemeralContainers.orValue([])
+  validations:
+    - expression: >-
+        variables.allContainers.all(c,
+          c.image.contains('@') ||
+          (
+            c.image.split('/')[size(c.image.split('/')) - 1].contains(':') &&
+            !c.image.endsWith(':latest')
+          )
+        )
+      message: "Every image needs an explicit tag or digest, and the tag must not be 'latest'."

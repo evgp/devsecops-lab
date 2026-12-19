@@ -1,0 +1,81 @@
+# Runs on every pull request: the "shift-left" gate.
+# Goal: catch secrets, vulnerable new dependencies and IaC misconfigurations
+# BEFORE they are merged, while the fix is still cheap.
+name: PR security checks
+
+on:
+  pull_request:
+    branches: [main]
+
+# Least privilege: every job starts with read-only access and asks for more
+# only where it needs it.
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-security-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  gitleaks:
+    name: Secrets scan (gitleaks)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read # gitleaks-action reads the PR's commit list
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # full history: gitleaks scans every commit in the PR, not just the final diff
+          persist-credentials: false
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # GITLEAKS_LICENSE is only needed for repos owned by an organization.
+          # evgp/devsecops-lab is a personal repo, so no license is required.
+
+  dependency-review:
+    name: Dependency review
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Compares the dependency graph of the PR head vs the base branch and fails
+      # only on vulnerabilities the PR INTRODUCES. Existing debt (requests 2.19.1
+      # already on main) does not block unrelated PRs; Trivy on main covers that.
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+          deny-licenses: AGPL-3.0, GPL-3.0
+          show-patched-versions: true
+
+  checkov:
+    name: IaC scan (Checkov)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write # upload SARIF to the Security tab / PR annotations
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run Checkov
+        id: checkov
+        uses: bridgecrewio/checkov-action@172e92467db810283fc976574dcdd08a704bc432 # v12.3151.0
+        with:
+          directory: .
+          framework: terraform,dockerfile,github_actions
+          output_format: cli,sarif
+          output_file_path: console,results.sarif
+          skip_results_upload: true # keep results in GitHub, send nothing to Prisma Cloud
+          # soft_fail stays false: the job goes red on findings. The intentionally
+          # public storage account in terraform/ makes this fail until you fix it.
+      - name: Upload SARIF
+        if: always() # upload even when Checkov failed; that is when you need the report most
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: results.sarif
+          category: checkov

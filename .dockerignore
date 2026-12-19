@@ -1,0 +1,6 @@
+.git
+.github
+.env
+terraform
+k8s
+*.md

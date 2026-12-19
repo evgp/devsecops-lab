@@ -1,0 +1,33 @@
+# Offline unit tests for the two "pure" policies. Run: kyverno test k8s/tests
+# The signature policy needs live access to GHCR and Rekor, so test it in a
+# cluster instead (see README).
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: devsecops-lab-policies
+policies:
+  - ../policies/disallow-latest-tag.yaml
+  - ../policies/disallow-privileged.yaml
+resources:
+  - resources.yaml
+results:
+  - policy: disallow-latest-tag
+    isValidatingPolicy: true
+    resources: [good-pinned, good-digest, bad-privileged, bad-privileged-init]
+    kind: Pod
+    result: pass
+  - policy: disallow-latest-tag
+    isValidatingPolicy: true
+    resources: [bad-latest, bad-no-tag]
+    kind: Pod
+    result: fail
+  - policy: disallow-privileged-containers
+    isValidatingPolicy: true
+    resources: [good-pinned, good-digest, bad-latest, bad-no-tag]
+    kind: Pod
+    result: pass
+  - policy: disallow-privileged-containers
+    isValidatingPolicy: true
+    resources: [bad-privileged, bad-privileged-init]
+    kind: Pod
+    result: fail

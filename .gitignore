@@ -1,0 +1,12 @@
+.env
+__pycache__/
+*.pyc
+.venv/
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+sbom*.json
+trivy*.sarif
+results*.sarif
+zap-report*

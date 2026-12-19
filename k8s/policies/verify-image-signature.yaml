@@ -1,0 +1,54 @@
+# Why: scanning and signing in CI is pointless if the cluster will run any
+# image anyway. This policy closes the loop: a pod using an image from
+# ghcr.io/evgp/devsecops-lab is admitted ONLY if that image carries a keyless
+# Cosign signature whose Fulcio certificate says it was produced by
+# THIS repo's build workflow on main, as attested by GitHub's OIDC issuer.
+#
+# A stolen GHCR token can push an image, but it cannot produce that signature:
+# the certificate identity comes from GitHub's OIDC token for the workflow run,
+# and the signing event is recorded in the public Rekor transparency log.
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
+metadata:
+  name: verify-devsecops-lab-signature
+  annotations:
+    policies.kyverno.io/title: Verify Cosign keyless signature
+    policies.kyverno.io/severity: high
+spec:
+  validationActions: [Deny]
+  failurePolicy: Fail # if Kyverno cannot verify (registry down, Rekor down), deny rather than allow
+  webhookConfiguration:
+    timeoutSeconds: 15
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  autogen:
+    podControllers:
+      controllers: [deployments, statefulsets, daemonsets, jobs, cronjobs]
+  # Only our own images are checked; public images like nginx are left alone.
+  matchImageReferences:
+    - glob: "ghcr.io/evgp/devsecops-lab*"
+  attestors:
+    - name: github
+      cosign:
+        keyless:
+          identities:
+            # Must match the certificate exactly. This is the value of
+            # https://github.com/${GITHUB_WORKFLOW_REF} in the signing job.
+            - subject: "https://github.com/evgp/devsecops-lab/.github/workflows/build-sign-scan.yml@refs/heads/main"
+              issuer: "https://token.actions.githubusercontent.com"
+        ctlog:
+          url: "https://rekor.sigstore.dev"
+  validationConfigurations:
+    mutateDigest: true  # rewrite tag -> digest in the admitted pod, so what runs is what was verified
+    verifyDigest: true  # reject pods whose images are not pinned by digest after mutation
+    required: true
+  validations:
+    - expression: >-
+        images.containers.map(image,
+          verifyImageSignatures(image, [attestors.github])
+        ).all(e, e > 0)
+      message: "Image must be signed by evgp/devsecops-lab's build-sign-scan workflow on main."

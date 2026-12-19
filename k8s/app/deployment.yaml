@@ -1,0 +1,54 @@
+# Example workload that satisfies all three policies.
+# Replace the digest with the one printed in the "Build, scan, sign" run summary.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: devsecops-lab
+  labels:
+    app: devsecops-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: devsecops-lab
+  template:
+    metadata:
+      labels:
+        app: devsecops-lab
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: app
+          # Tag for humans, digest for machines. Kyverno verifies the digest.
+          image: ghcr.io/evgp/devsecops-lab:sha-REPLACE_ME@sha256:REPLACE_WITH_DIGEST
+          ports:
+            - containerPort: 8080
+          env:
+            - name: SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: devsecops-lab
+                  key: secret-key
+          securityContext:
+            privileged: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 128Mi }
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp # gunicorn needs a writable temp dir with a read-only root fs
+      volumes:
+        - name: tmp
+          emptyDir: {}

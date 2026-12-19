@@ -1,0 +1,72 @@
+# Test pods for `kyverno test k8s/tests`. Names say what should happen.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: good-pinned
+spec:
+  containers:
+    - name: app
+      image: ghcr.io/evgp/devsecops-lab:sha-0123456789ab
+      securityContext:
+        allowPrivilegeEscalation: false
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: bad-latest
+spec:
+  containers:
+    - name: app
+      image: nginx:latest
+      securityContext:
+        allowPrivilegeEscalation: false
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: bad-no-tag
+spec:
+  containers:
+    - name: app
+      image: localhost:5000/nginx
+      securityContext:
+        allowPrivilegeEscalation: false
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: good-digest
+spec:
+  containers:
+    - name: app
+      image: nginx@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      securityContext:
+        allowPrivilegeEscalation: false
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: bad-privileged
+spec:
+  containers:
+    - name: app
+      image: busybox:1.37
+      securityContext:
+        privileged: true
+        allowPrivilegeEscalation: true
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: bad-privileged-init
+spec:
+  initContainers:
+    - name: init
+      image: busybox:1.37
+      securityContext:
+        privileged: true
+  containers:
+    - name: app
+      image: busybox:1.37
+      securityContext:
+        allowPrivilegeEscalation: false

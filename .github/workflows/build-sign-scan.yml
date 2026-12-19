@@ -1,0 +1,189 @@
+# Runs on every push to main: build -> scan -> SBOM -> push -> sign -> DAST.
+# Order matters. Nothing is pushed to the registry until the Trivy gate passes,
+# so a vulnerable image never becomes pullable, let alone signed.
+name: Build, scan, sign
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-sign-scan-${{ github.ref }}
+  cancel-in-progress: false # never cancel a run halfway between push and sign
+
+env:
+  # github.repository is "evgp/devsecops-lab". GHCR needs lowercase, which it already is.
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  build:
+    name: Build, scan, SBOM, push, sign
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write        # push to GHCR with GITHUB_TOKEN, no PAT needed
+      id-token: write        # mint the GitHub OIDC token that Cosign trades for a Fulcio certificate
+      security-events: write # upload Trivy SARIF to the Security tab
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compute tag
+        id: meta
+        # Immutable, traceable tag: the commit SHA. Never "latest" (Kyverno blocks it anyway).
+        run: echo "tag=sha-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+
+      # Plain "docker build" instead of a build action: one less third-party
+      # dependency in the pipeline that holds packages:write and id-token:write.
+      - name: Build image (local only, not pushed yet)
+        run: |
+          docker build \
+            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            -t "${IMAGE}:${{ steps.meta.outputs.tag }}" .
+
+      # 1) Full report for humans: every HIGH/CRITICAL, fixable or not -> Security tab.
+      - name: Trivy scan (report)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}:${{ steps.meta.outputs.tag }}
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          format: sarif
+          output: trivy-results.sarif
+          limit-severities-for-sarif: true # otherwise SARIF output ignores "severity" and includes everything
+          exit-code: "0"
+
+      - name: Upload Trivy SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: trivy-results.sarif
+          category: trivy-image
+
+      # 2) The gate: fail only on CRITICAL vulns that HAVE a fix. Failing on
+      # unfixable CVEs just trains people to ignore the gate, because there is
+      # nothing they can do. Fixable CRITICAL = "you could have avoided this".
+      - name: Trivy gate (fail on fixable CRITICAL)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}:${{ steps.meta.outputs.tag }}
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          format: table
+          exit-code: "1"
+          skip-setup-trivy: true # reuse the binary installed by the previous step
+
+      - name: Generate CycloneDX SBOM (Syft)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ env.IMAGE }}:${{ steps.meta.outputs.tag }}
+          format: cyclonedx-json
+          output-file: sbom.cdx.json
+          upload-artifact: false # uploaded below with a clearer name
+          upload-release-assets: false
+
+      - name: Upload SBOM artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-cyclonedx
+          path: sbom.cdx.json
+
+      - name: Log in to GHCR
+        # Token via env + stdin: never interpolated into the script, never in the process list.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Push image
+        id: push
+        run: |
+          docker push "${IMAGE}:${{ steps.meta.outputs.tag }}"
+          # Sign the DIGEST, never the tag: tags can be moved, digests cannot.
+          ref="$(docker image inspect --format '{{index .RepoDigests 0}}' "${IMAGE}:${{ steps.meta.outputs.tag }}")"
+          digest="${ref#*@}"
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          echo "Pushed ${IMAGE}@${digest}"
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      # Keyless: no private key exists anywhere. Cosign gets this job's OIDC
+      # token from GitHub, Fulcio issues a 10-minute certificate whose subject is
+      # this workflow's identity, the signature is logged in Rekor, done.
+      - name: Sign image (keyless)
+        env:
+          REF: ${{ steps.push.outputs.image }}@${{ steps.push.outputs.digest }}
+        run: cosign sign --yes "$REF"
+
+      # Bind the SBOM to the exact digest, signed by the same identity.
+      # Anyone can later fetch and verify it: cosign verify-attestation --type cyclonedx ...
+      - name: Attest SBOM
+        env:
+          REF: ${{ steps.push.outputs.image }}@${{ steps.push.outputs.digest }}
+        run: cosign attest --yes --type cyclonedx --predicate sbom.cdx.json "$REF"
+
+      # Prove it worked using the same identity Kyverno will check.
+      - name: Verify signature
+        env:
+          REF: ${{ steps.push.outputs.image }}@${{ steps.push.outputs.digest }}
+        run: |
+          cosign verify "$REF" \
+            --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            > /dev/null
+          {
+            echo "### Signed image"
+            echo '```'
+            echo "$REF"
+            echo '```'
+            echo "Signer identity: \`${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  zap:
+    name: DAST (OWASP ZAP baseline)
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read # pull the image we just pushed
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # only needed for .zap/rules.tsv
+
+      - name: Start the app from the signed image
+        env:
+          REF: ${{ needs.build.outputs.image }}@${{ needs.build.outputs.digest }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker run -d --name app -p 8080:8080 -e SECRET_KEY=ci-fake-secret "$REF"
+          for _ in $(seq 1 30); do
+            curl -fsS http://localhost:8080/healthz && exit 0
+            sleep 2
+          done
+          docker logs app
+          exit 1
+
+      # Baseline = passive scan: spider the app, look at responses (headers,
+      # cookies, info leaks), no attacks. Safe to run against anything you own.
+      # A full active scan (zaproxy/action-full-scan) actually attacks the app.
+      - name: ZAP baseline scan
+        uses: zaproxy/action-baseline@de8ad967d3548d44ef623df22cf95c3b0baf8b25 # v0.15.0
+        with:
+          target: http://localhost:8080
+          rules_file_name: .zap/rules.tsv
+          cmd_options: -a # include alpha passive rules
+          fail_action: false        # report-only for now; see README
+          allow_issue_writing: false # don't open GitHub issues (needs issues:write)
+          artifact_name: zap-report

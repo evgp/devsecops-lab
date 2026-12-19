@@ -1,0 +1,41 @@
+# Why: a privileged container has nearly all host capabilities and device
+# access. Escaping it to the node is trivial, and from the node you can read
+# other pods' secrets and the kubelet's credentials. This mirrors the
+# Pod Security Standards "baseline" rule; the built-in Pod Security Admission
+# can enforce the same thing per namespace, Kyverno gives you cluster-wide
+# policy, audit reports and exceptions in one place.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: disallow-privileged-containers
+  annotations:
+    policies.kyverno.io/title: Disallow privileged containers
+    policies.kyverno.io/severity: high
+spec:
+  validationActions: [Deny]
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  autogen:
+    podControllers:
+      controllers: [deployments, statefulsets, daemonsets, jobs, cronjobs]
+  variables:
+    - name: allContainers
+      expression: >-
+        object.spec.containers +
+        object.spec.?initContainers.orValue([]) +
+        object.spec.?ephemeralContainers.orValue([])
+  validations:
+    - expression: >-
+        variables.allContainers.all(c,
+          !c.?securityContext.?privileged.orValue(false)
+        )
+      message: "Privileged containers are not allowed (securityContext.privileged must be false or unset)."
+    - expression: >-
+        variables.allContainers.all(c,
+          c.?securityContext.?allowPrivilegeEscalation.orValue(true) == false
+        )
+      message: "Set securityContext.allowPrivilegeEscalation: false (blocks setuid binaries gaining root)."

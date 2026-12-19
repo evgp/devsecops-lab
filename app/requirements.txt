@@ -1,0 +1,23 @@
+# Direct dependencies are pinned, and so are the transitive ones, so the
+# image is reproducible and the SBOM matches what actually ships.
+#
+# INTENTIONALLY VULNERABLE: requests 2.19.1 (2018) has CVE-2018-18074 (HIGH)
+# and several newer CVEs. It also drags in old urllib3 and idna, which have
+# their own CVEs. That is the "transitive dependency" lesson: you pinned one
+# old package and inherited three vulnerable ones.
+# Fix: requests>=2.33.0 (and let urllib3/idna/certifi move with it).
+Flask==3.1.3
+gunicorn==27.0.1
+requests==2.19.1
+
+# transitive
+blinker==1.9.0
+certifi==2026.11.20
+chardet==3.0.4
+click==8.5.1
+idna==2.7
+itsdangerous==2.2.0
+Jinja2==3.1.6
+MarkupSafe==3.0.4
+urllib3==1.23
+Werkzeug==3.1.9
