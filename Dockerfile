@@ -19,6 +19,11 @@ RUN pip install -r requirements.txt
 
 COPY app/ .
 
+# License compliance: our license, NOTICE and the third-party notices travel
+# with the image. Permissive licenses (MIT/BSD/Apache) require exactly this:
+# the copyright and license text go wherever the binaries go.
+COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md /usr/share/doc/devsecops-lab/
+
 # Run as an unprivileged user. Kyverno and Checkov both care about this.
 RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin appuser
 USER 10001

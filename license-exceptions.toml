@@ -1,0 +1,27 @@
+# Reviewed license exceptions: a human looked at a REVIEW (or UNKNOWN) dependency
+# and signed off. scripts/license_report.py turns the verdict into OK while the
+# exception is valid. It is ignored (and the warning comes back) when:
+#   - the date in `expires` has passed (decisions get re-checked), or
+#   - `version` no longer matches what's installed (a new version can change license).
+# FORBIDDEN licenses (GPL/AGPL/SSPL...) can't be excepted here: they need legal.
+# Add entries in a PR, so the decision is reviewed and stays in git history.
+
+[[exception]]
+package = "certifi"
+version = "2026.11.20"
+license = "MPL-2.0"
+reason = "Used unmodified as a pip package (CA bundle). Source: https://github.com/certifi/python-certifi. Listed in NOTICE."
+approved_by = "@evgp"
+expires = 2027-06-30
+
+# chardet (LGPL-2.1) is deliberately NOT excepted: it stays REVIEW to show the
+# warning. The fix is to upgrade requests (>=2.26 uses charset-normalizer, MIT).
+
+# Template for a package with no detected license, after you found it upstream:
+# [[exception]]
+# package = "some-package"
+# version = "1.2.3"
+# license = "BSD-3-Clause"          # what you found in the upstream repo
+# reason = "LICENSE at https://github.com/org/some-package/blob/v1.2.3/LICENSE"
+# approved_by = "@reviewer"
+# expires = 2027-06-30

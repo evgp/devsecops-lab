@@ -1,0 +1,19 @@
+# REUSE (https://reuse.software): every file in the repo must say who owns it and
+# under which license. Source files carry an SPDX header (see app/app.py); files
+# that can't hold a comment (JSON, lock files, images) or that we don't want to
+# touch are covered here. `reuse lint` in CI fails if any file is left unclaimed.
+version = 1
+
+[[annotations]]
+path = ["**"]
+precedence = "closest"   # an SPDX header inside a file wins over this default
+SPDX-FileCopyrightText = "2026 evgp <https://github.com/evgp>"
+SPDX-License-Identifier = "MIT"
+
+# Generated from third-party metadata: the copyright inside belongs to the
+# respective authors, the file itself is a compilation we publish under MIT.
+[[annotations]]
+path = "THIRD_PARTY_NOTICES.md"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 evgp <https://github.com/evgp>"
+SPDX-License-Identifier = "MIT"

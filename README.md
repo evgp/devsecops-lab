@@ -20,7 +20,11 @@ k8s/app/deployment.yaml  Example workload that passes all three policies
   pr-security.yml        On PR: gitleaks, dependency review, Checkov (+ SARIF upload)
   codeql.yml             On PR (and main): CodeQL for Python and for the workflows themselves
   build-sign-scan.yml    On push to main: build, Trivy gate, Syft SBOM, push to GHCR, Cosign sign, ZAP
-.github/dependabot.yml   Keeps the SHA-pinned actions up to date
+  license-compliance.yml On PR + main: dependency licenses (Python, .NET), notices, REUSE lint
+.github/dependabot.yml   Keeps the SHA-pinned actions up to date (7-day cooldown)
+dotnet/LicenseDemo/      Small .NET console app with NuGet deps, for the license checks
+scripts/license_report.py  Trivy license JSON -> verdicts (OK/REVIEW/FORBIDDEN) + THIRD_PARTY_NOTICES.md
+LICENSE, NOTICE, THIRD_PARTY_NOTICES.md, REUSE.toml, license-exceptions.toml   Licensing of this repo and its deps
 .zap/rules.tsv           ZAP rule overrides
 .env.example             Fake example config (shows where secrets would go, contains none)
 ```
@@ -58,6 +62,8 @@ earlier layers can't be bypassed by deploying something that never went through 
 | main | Syft | SBOM (CycloneDX) | "Are we affected by the next Log4Shell?" becomes a search, not an investigation |
 | main | Cosign | Keyless signature + SBOM attestation, logged in Rekor | Proves who built the image, from which repo and workflow |
 | main | ZAP | Runtime web issues: missing headers, cookie flags, info leaks | Some problems only exist when the app is running |
+| PR + main | Trivy license + nuget-license | Dependencies whose license we may not ship (GPL/AGPL, non-commercial, unknown) | The product runs at the customer's site: that's distribution, so copyleft applies |
+| PR + main | REUSE lint | Our own files without copyright/license info | Every file says who owns it and under which license |
 | cluster | Kyverno | Unsigned images, `:latest`, privileged pods | Enforces the above at the one gate every workload must pass |
 
 ## The intentional vulnerabilities (and how to fix them)
@@ -343,13 +349,50 @@ In a real cluster, start every policy with `validationActions: [Audit]`, read th
 
 ---
 
+### 10. License compliance (PR + main)
+
+**Full guide (in Russian): [docs/licenses.md](docs/licenses.md).** Policy, what a developer
+does on each verdict, and the traps found while building it.
+
+**What:** for every runtime dependency (Python app and the `.NET` sample), find the license,
+judge it against the policy and tell the developer what to do:
+
+| Verdict | Licenses | Effect |
+|---|---|---|
+| ✅ OK | MIT, BSD, Apache-2.0, ISC, Zlib, MS-PL, Unlicense, CC0... | notices generated, nothing to do |
+| ⚠️ REVIEW | LGPL, MPL-2.0, EPL, CDDL | warning until signed off in `license-exceptions.toml` |
+| ⛔ FORBIDDEN | GPL, AGPL, SSPL, non-commercial (PolyForm NC, BUSL...), **unknown** | job fails |
+
+**How:** Trivy reports licenses as JSON (`--scanners license --list-all-pkgs`), and
+`scripts/license_report.py` (stdlib only) turns it into a verdict table in the job summary
+and a `THIRD_PARTY_NOTICES.md` (package, version, license, copyright, full license text). The
+committed `THIRD_PARTY_NOTICES.md` ships with the product (image and `dotnet publish` output),
+and CI fails if it is out of date. For .NET, `nuget-license` is a second, strict allowlist gate.
+`reuse lint` checks our own files have SPDX headers. `dependency-review` on PRs uses an
+**allowlist** of licenses.
+
+**Lessons worth knowing for an interview:**
+- `trivy fs` on `requirements.txt` finds **no** licenses: they live in installed packages'
+  metadata, so CI installs wheels into a temp dir and scans it with `trivy rootfs`.
+- For NuGet, Trivy reads the `.nuspec` files in the NuGet cache (run `dotnet restore` first) and
+  only understands license *expressions*. iText (AGPL, licenseUrl only), EPPlus 5+ (PolyForm
+  Noncommercial, license file) and NPOI 2.8+ (maintenance-fee EULA) come back with no license.
+  The script reads the nuspec and license file itself and recovers them. Unknown fails closed.
+- Trivy's default category for `GPL-2.0-or-later` is `restricted` (HIGH), not `forbidden`.
+  The policy belongs to you, not to the scanner.
+- Licenses change between versions (PDFsharp 6.2 MIT → 6.5 AGPL; NPOI 2.7 Apache → 2.8 EULA;
+  FluentAssertions 8 commercial), so the check runs on every PR and exceptions are per version.
+
+**Run locally:** see "Как обновить THIRD_PARTY_NOTICES.md" in `docs/licenses.md`.
+
 ## Supply chain hygiene in the workflows themselves
 
 - **Actions pinned by full commit SHA** (`uses: actions/checkout@3d3c42e...  # v7.0.1`). Tags like
   `@v4` can be moved by whoever controls the action repo. In March 2025 the `tj-actions/changed-files`
   tags were re-pointed to a malicious commit that dumped CI secrets into public logs; every workflow
   using a tag ran it, workflows pinned to a SHA did not. Dependabot (`.github/dependabot.yml`) bumps
-  the pins weekly as reviewable PRs.
+  the pins weekly as reviewable PRs, with a 7-day `cooldown` so a just-published (possibly
+  malicious) release is never proposed on day one.
 - **Least privilege `permissions:`**: workflow default is `contents: read`; each job asks only for
   what it needs (`packages: write`, `id-token: write`, `security-events: write`).
 - **`persist-credentials: false`** on checkout so the token isn't left in `.git/config` for later steps.
@@ -375,7 +418,8 @@ The workflows were committed with `[skip ci]`, so nothing has run yet.
    Kyverno can pull it without credentials. New GHCR packages start private.
 5. **Optional, recommended: Settings → Rules → Rulesets → New branch ruleset** for `main`: require a
    pull request, and require status checks `Secrets scan (gitleaks)`, `Dependency review`,
-   `IaC scan (Checkov)`, `Analyze (python)`, `Analyze (actions)`. Without this the PR checks are
+   `IaC scan (Checkov)`, `Analyze (python)`, `Analyze (actions)`, `Dependency licenses (Python)`,
+   `Dependency licenses (.NET)`, `Our own licensing (REUSE lint)`. Without this the PR checks are
    advice, not a gate. (Status checks show up in the picker only after they've run once.)
 
 ## Suggested exercise order

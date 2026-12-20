@@ -1,0 +1,39 @@
+<!--
+SPDX-FileCopyrightText: 2026 evgp <https://github.com/evgp>
+SPDX-License-Identifier: MIT
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <!-- Our own license, written into the package metadata (what the scanners of OUR customers read). -->
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <!-- packages.lock.json pins direct AND transitive versions. Trivy scans it;
+         CI restores with locked mode, so the lock file is what actually ships. -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />        <!-- MIT -->
+    <PackageReference Include="Polly" Version="8.9.1" />                   <!-- BSD-3-Clause, pulls Polly.Core -->
+    <PackageReference Include="Serilog.Sinks.Console" Version="6.1.2" />   <!-- Apache-2.0, pulls Serilog -->
+    <!-- "Break it" exercises, see docs/licenses.md. Uncomment one in a PR:
+    <PackageReference Include="itext7" Version="9.4.0" />          AGPL-3.0: FORBIDDEN
+    <PackageReference Include="EPPlus" Version="4.5.3.3" />        LGPL: REVIEW (old EPPlus, before the license change)
+    <PackageReference Include="EPPlus" Version="8.2.1" />          Polyform Noncommercial / commercial: license file, no SPDX id
+    -->
+  </ItemGroup>
+
+  <!-- License compliance: the notices travel with the binaries. `dotnet publish`
+       puts these next to LicenseDemo.dll, so they end up in the image/zip the
+       customer receives. Permissive licenses (MIT/BSD/Apache) require exactly this. -->
+  <ItemGroup>
+    <None Include="THIRD_PARTY_NOTICES.md" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../LICENSE" Link="LICENSE" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../NOTICE" Link="NOTICE" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

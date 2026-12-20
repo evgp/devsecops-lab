@@ -10,3 +10,9 @@ sbom*.json
 trivy*.sarif
 results*.sarif
 zap-report*
+# .NET build output and license reports
+bin/
+obj/
+license-report/
+trivy-license*.json
+license-verdicts.md
