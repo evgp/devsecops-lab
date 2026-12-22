@@ -16,3 +16,7 @@ obj/
 license-report/
 trivy-license*.json
 license-verdicts.md
+# local (from main)
+bin
+lib
+db
