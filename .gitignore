@@ -10,3 +10,6 @@ sbom*.json
 trivy*.sarif
 results*.sarif
 zap-report*
+bin
+lib
+db
