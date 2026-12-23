@@ -13,3 +13,6 @@ zap-report*
 bin
 lib
 db
+.vscode
+share
+lib64
