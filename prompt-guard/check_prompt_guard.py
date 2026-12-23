@@ -38,11 +38,7 @@ def score(text, tokenizer, model, windows=True):
 
 
 def load_samples(path):
-    samples = json.loads(Path(path).read_text(encoding="utf-8"))
-    for sample in samples:
-        filler = sample.get("filler", "") * sample.get("repeat_before", 0)
-        sample["text"] = filler + sample["text"]
-    return samples
+    return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
 def main():
