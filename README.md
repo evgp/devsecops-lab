@@ -16,6 +16,7 @@ terraform/               Azure storage account that is intentionally public (sta
 k8s/policies/            Kyverno policies: no :latest, no privileged, verify Cosign signature
 k8s/tests/               Offline tests for the policies (kyverno test)
 k8s/app/deployment.yaml  Example workload that passes all three policies
+prompt-guard/            Side lab (in Russian): detect prompt injection with a small CPU-only model
 .github/workflows/
   pr-security.yml        On PR: gitleaks, dependency review, Checkov (+ SARIF upload)
   codeql.yml             On PR (and main): CodeQL for Python and for the workflows themselves
