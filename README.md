@@ -23,8 +23,9 @@ k8s/app/deployment.yaml  Example workload that passes all three policies
   license-compliance.yml On PR + main: dependency licenses (Python, .NET), notices, REUSE lint
 .github/dependabot.yml   Keeps the SHA-pinned actions up to date (7-day cooldown)
 dotnet/LicenseDemo/      Small .NET console app with NuGet deps, for the license checks
-scripts/license_report.py  Trivy license JSON -> verdicts (OK/REVIEW/FORBIDDEN) + THIRD_PARTY_NOTICES.md
-LICENSE, NOTICE, THIRD_PARTY_NOTICES.md, REUSE.toml, license-exceptions.toml   Licensing of this repo and its deps
+scripts/license-bundle.sh  One command: review dependency licenses + build the files they require us to ship
+scripts/license_report.py  Trivy license JSON -> verdicts (OK/REVIEW/FORBIDDEN) + license bundle
+LICENSE, NOTICE, REUSE.toml, license-exceptions.toml   Licensing of this repo; reviewed license exceptions
 .zap/rules.tsv           ZAP rule overrides
 .env.example             Fake example config (shows where secrets would go, contains none)
 ```
@@ -365,9 +366,13 @@ judge it against the policy and tell the developer what to do:
 
 **How:** Trivy reports licenses as JSON (`--scanners license --list-all-pkgs`), and
 `scripts/license_report.py` (stdlib only) turns it into a verdict table in the job summary
-and a `THIRD_PARTY_NOTICES.md` (package, version, license, copyright, full license text). The
-committed `THIRD_PARTY_NOTICES.md` ships with the product (image and `dotnet publish` output),
-and CI fails if it is out of date. For .NET, `nuget-license` is a second, strict allowlist gate.
+and a **license bundle**: everything the licenses require us to ship (`THIRD_PARTY_NOTICES.md`
+with copyrights and full texts, each package's own LICENSE/NOTICE files, all Apache NOTICE files
+collected, source links for LGPL/MPL components, a JSON manifest). Nothing is committed: one
+command, `scripts/license-bundle.sh python|dotnet`, runs in CI, in the Dockerfile (`licenses`
+stage, copied to `/usr/share/doc/devsecops-lab/`) and in `dotnet publish
+-p:GenerateLicenseBundle=true` (into `licenses/`), so the notices always match what ships and a
+forbidden license fails the build itself. For .NET, `nuget-license` is a second, strict allowlist gate.
 `reuse lint` checks our own files have SPDX headers. `dependency-review` on PRs uses an
 **allowlist** of licenses.
 
@@ -383,7 +388,9 @@ and CI fails if it is out of date. For .NET, `nuget-license` is a second, strict
 - Licenses change between versions (PDFsharp 6.2 MIT → 6.5 AGPL; NPOI 2.7 Apache → 2.8 EULA;
   FluentAssertions 8 commercial), so the check runs on every PR and exceptions are per version.
 
-**Run locally:** see "Как обновить THIRD_PARTY_NOTICES.md" in `docs/licenses.md`.
+**Run locally:** `scripts/license-bundle.sh python` (needs trivy 0.77.0), or just `docker build`.
+What can't be automated (exceptions, bought licenses, modified copyleft files, OS packages) is
+listed in `docs/licenses.md`.
 
 ## Supply chain hygiene in the workflows themselves
 

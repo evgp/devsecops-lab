@@ -1,14 +1,23 @@
-# License compliance: "may we ship these dependencies to the customer, and what
-# must we ship with them?" Policy and what developers do on each verdict:
-# docs/licenses.md
+# License compliance, automated end to end. Policy and what developers do on each
+# verdict: docs/licenses.md
 #
-#   python-licenses  Python app: Trivy -> verdicts + THIRD_PARTY_NOTICES.md
-#   dotnet-licenses  .NET sample: Trivy -> verdicts + THIRD_PARTY_NOTICES.md,
-#                    plus nuget-license as a strict allowlist gate (it reads
-#                    license files/URLs that Trivy skips)
+# Two things happen for every dependency, with no manual step:
+#   1. REVIEW: find its license, judge it against the policy (OK / REVIEW / FORBIDDEN),
+#      fail on FORBIDDEN, show what to do in the job summary.
+#   2. OBLIGATIONS: build the files its license requires us to ship (notices with
+#      copyrights, original license texts, Apache NOTICE files, source links for
+#      LGPL/MPL) and put them INTO the deliverable: the image and the publish output.
+#
+# Both are done by scripts/license-bundle.sh. The same script runs in the Dockerfile
+# (stage "licenses") and in `dotnet publish -p:GenerateLicenseBundle=true`, so what
+# CI checks is exactly what ships. Nothing generated is committed.
+#
+#   python-licenses  Python app: bundle + gate, and the Dockerfile's licenses stage
+#   dotnet-licenses  .NET sample: publish with the bundle + gate, nuget-license as a
+#                    second, strict allowlist gate
 #   reuse            OUR files: does each one say who owns it and under which license?
-#   (dependency-review in pr-security.yml: does this PR ADD a dependency whose
-#    license isn't on the allowlist? Works from GitHub's dependency graph, no install.)
+#   (dependency-review in pr-security.yml: does this PR ADD a dependency whose license
+#    isn't on the allowlist? Works from GitHub's dependency graph, no install.)
 name: License compliance
 
 on:
@@ -25,6 +34,9 @@ concurrency:
   group: license-compliance-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  TRIVY_VERSION: v0.77.0 # same version as the Dockerfile's trivy stage
+
 jobs:
   python-licenses:
     name: Dependency licenses (Python)
@@ -36,57 +48,27 @@ jobs:
         with:
           persist-credentials: false
 
-      # requirements.txt holds names and versions, not licenses: Trivy reads licenses
-      # from the METADATA of INSTALLED packages. So install the exact pins into a
-      # throwaway dir. --only-binary: wheels only, no setup.py runs on the runner.
-      # --no-deps: the file pins every transitive dep already, take exactly those.
-      - name: Install runtime dependencies into a scan dir
-        run: |
-          python3 -m pip install --quiet --no-deps --only-binary=:all: \
-            --target "$RUNNER_TEMP/site-packages" -r app/requirements.txt
-
-      - name: Trivy license scan (JSON report)
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      - uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
         with:
-          scan-type: rootfs # rootfs, not fs: fs only reads lock files and finds no licenses here
-          scan-ref: ${{ runner.temp }}/site-packages
-          scanners: license
-          list-all-pkgs: true # every package with its version, not only the flagged ones
-          format: json
-          output: trivy-license-python.json
-          exit-code: "0" # the verdict is the script's job: Trivy's default categories aren't our policy
-          version: v0.77.0 # pinned so THIRD_PARTY_NOTICES.md doesn't drift with scanner upgrades
+          version: ${{ env.TRIVY_VERSION }}
 
-      # Verdict per dependency (OK / REVIEW / FORBIDDEN) with what to do, into the job
-      # summary. Fails on FORBIDDEN (GPL/AGPL/SSPL, non-commercial, unknown). REVIEW
-      # (LGPL, MPL) is a warning until someone signs off in license-exceptions.toml.
-      - name: License verdicts + THIRD_PARTY_NOTICES.md
-        run: |
-          mkdir -p license-report
-          python3 -I scripts/license_report.py trivy-license-python.json \
-            --product "devsecops-lab (Python app)" \
-            --packages-dir "$RUNNER_TEMP/site-packages" \
-            --notices license-report/THIRD_PARTY_NOTICES.md \
-            --verdicts license-report/license-verdicts.md \
-            --summary "$GITHUB_STEP_SUMMARY"
+      # Fails on FORBIDDEN (GPL/AGPL/SSPL, non-commercial, unknown). REVIEW (LGPL, MPL)
+      # is a warning until signed off in license-exceptions.toml. Verdicts go to the
+      # job summary, the bundle to the artifact below.
+      - name: Review licenses + build the license bundle
+        run: scripts/license-bundle.sh python build/license-bundle/python
 
-      # The committed THIRD_PARTY_NOTICES.md is what ships in the image. A PR that
-      # changes dependencies must regenerate it (docs/licenses.md).
-      - name: THIRD_PARTY_NOTICES.md is up to date
-        run: |
-          if ! diff -u THIRD_PARTY_NOTICES.md license-report/THIRD_PARTY_NOTICES.md; then
-            echo "::error file=THIRD_PARTY_NOTICES.md::Out of date with app/requirements.txt. Commit license-report/THIRD_PARTY_NOTICES.md from this run's artifact, or regenerate it locally (docs/licenses.md)."
-            exit 1
-          fi
+      # The same script inside the image build: proves the Dockerfile stage works on
+      # every PR, not only when main is built and pushed.
+      - name: Dockerfile licenses stage
+        run: docker build --target licenses --tag license-bundle:pr .
 
-      - name: Upload license report
+      - name: Upload license bundle
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: license-report-python
-          path: |
-            trivy-license-python.json
-            license-report/
+          name: license-bundle-python
+          path: build/license-bundle/
           retention-days: 30
 
   dotnet-licenses:
@@ -94,9 +76,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    defaults:
-      run:
-        working-directory: dotnet/LicenseDemo
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -106,51 +85,31 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
-      # packages.lock.json has no licenses. Trivy reads them from the .nuspec files in
-      # the NuGet cache, so restore first. --locked-mode: fail if the lock file doesn't
-      # match the csproj, so what we scan is exactly what builds.
-      - name: Restore (locked)
-        run: dotnet restore --locked-mode
-
-      - name: Trivy license scan (JSON report)
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      - uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
         with:
-          scan-type: fs
-          scan-ref: dotnet
-          skip-dirs: "**/bin,**/obj"
-          scanners: license
-          list-all-pkgs: true
-          format: json
-          output: trivy-license-dotnet.json
-          exit-code: "0"
-          version: v0.77.0
+          version: ${{ env.TRIVY_VERSION }}
 
-      # --packages-dir ~/.nuget/packages lets the script open each .nuspec and license
-      # file. That's how it catches what Trivy can't: iText (AGPL, licenseUrl only),
-      # EPPlus 5+ (Polyform Noncommercial, license file only).
-      - name: License verdicts + THIRD_PARTY_NOTICES.md
-        run: |
-          mkdir -p "$GITHUB_WORKSPACE/license-report"
-          python3 -I "$GITHUB_WORKSPACE/scripts/license_report.py" "$GITHUB_WORKSPACE/trivy-license-dotnet.json" \
-            --product "LicenseDemo (.NET sample)" \
-            --packages-dir "$HOME/.nuget/packages" \
-            --exceptions "$GITHUB_WORKSPACE/license-exceptions.toml" \
-            --notices "$GITHUB_WORKSPACE/license-report/THIRD_PARTY_NOTICES.md" \
-            --verdicts "$GITHUB_WORKSPACE/license-report/license-verdicts.md" \
-            --summary "$GITHUB_STEP_SUMMARY"
+      # GenerateLicenseBundle=true makes the .csproj run scripts/license-bundle.sh
+      # before publishing (the publish fails on a FORBIDDEN license) and put the
+      # bundle under publish/licenses/. This output is what a release would ship.
+      - name: Publish with the license bundle
+        run: dotnet publish dotnet/LicenseDemo -c Release -o publish -p:GenerateLicenseBundle=true
 
-      - name: THIRD_PARTY_NOTICES.md is up to date
+      - name: Show what ships
         run: |
-          if ! diff -u THIRD_PARTY_NOTICES.md "$GITHUB_WORKSPACE/license-report/THIRD_PARTY_NOTICES.md"; then
-            echo "::error file=dotnet/LicenseDemo/THIRD_PARTY_NOTICES.md::Out of date with packages.lock.json. Regenerate it (docs/licenses.md)."
-            exit 1
-          fi
+          {
+            echo "### Shipped license files (publish/)"
+            echo '```'
+            (cd publish && find LICENSE NOTICE licenses -type f | sort)
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # Second opinion, the .NET-native way: nuget-license walks the whole tree (-t),
       # resolves license expressions, files and URLs, and fails (exit code = number of
       # violations) on anything not in allowed-licenses.json. Strict allowlist: LGPL
       # and MPL fail here until added to ignored-packages.json after review.
       - name: nuget-license (allowlist gate)
+        working-directory: dotnet/LicenseDemo
         env:
           NUGET_LICENSE_VERSION: 4.0.21
         run: |
@@ -160,18 +119,20 @@ jobs:
             -a "$cfg/allowed-licenses.json" \
             -mapping "$cfg/url-mappings.json" \
             -ignore "$cfg/ignored-packages.json" \
-            -o Markdown -fo "$GITHUB_WORKSPACE/license-report/nuget-license.md" || status=$?
-          { echo "### nuget-license"; cat "$GITHUB_WORKSPACE/license-report/nuget-license.md"; } >> "$GITHUB_STEP_SUMMARY"
+            -o Markdown -fo "$RUNNER_TEMP/nuget-license.md" || status=$?
+          { echo "### nuget-license"; cat "$RUNNER_TEMP/nuget-license.md"; } >> "$GITHUB_STEP_SUMMARY"
           exit "${status:-0}"
 
-      - name: Upload license report
+      - name: Upload publish output with licenses
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: license-report-dotnet
+          name: license-bundle-dotnet
           path: |
-            trivy-license-dotnet.json
-            license-report/
+            publish/LICENSE
+            publish/NOTICE
+            publish/licenses/
+            build/license-bundle/dotnet.report/
           retention-days: 30
 
   reuse:

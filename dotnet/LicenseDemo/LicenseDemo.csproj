@@ -27,13 +27,37 @@ SPDX-License-Identifier: MIT
     -->
   </ItemGroup>
 
-  <!-- License compliance: the notices travel with the binaries. `dotnet publish`
-       puts these next to LicenseDemo.dll, so they end up in the image/zip the
-       customer receives. Permissive licenses (MIT/BSD/Apache) require exactly this. -->
+  <!-- License compliance, automated: `dotnet publish -p:GenerateLicenseBundle=true`
+       1) runs scripts/license-bundle.sh: reviews every dependency license (fails the
+          publish on a FORBIDDEN one) and builds the files those licenses require;
+       2) puts that bundle into the publish output under licenses/, next to our
+          LICENSE and NOTICE. So the zip/image the customer gets always carries
+          notices for exactly the packages in it. CI sets the property; locally it
+          needs trivy and python3 (docs/licenses.md). -->
+  <PropertyGroup>
+    <GenerateLicenseBundle Condition="'$(GenerateLicenseBundle)' == ''">false</GenerateLicenseBundle>
+    <LicenseBundleDir>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/../../build/license-bundle/dotnet'))</LicenseBundleDir>
+  </PropertyGroup>
+
   <ItemGroup>
-    <None Include="THIRD_PARTY_NOTICES.md" CopyToPublishDirectory="PreserveNewest" />
     <None Include="../../LICENSE" Link="LICENSE" CopyToPublishDirectory="PreserveNewest" />
     <None Include="../../NOTICE" Link="NOTICE" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
+
+  <Target Name="GenerateLicenseBundle" BeforeTargets="ComputeResolvedFilesToPublishList"
+          Condition="'$(GenerateLicenseBundle)' == 'true'">
+    <Exec Command="bash &quot;$(MSBuildProjectDirectory)/../../scripts/license-bundle.sh&quot; dotnet &quot;$(LicenseBundleDir)&quot;" />
+  </Target>
+
+  <Target Name="PublishLicenseBundle" AfterTargets="ComputeResolvedFilesToPublishList">
+    <Warning Condition="!Exists('$(LicenseBundleDir)/THIRD_PARTY_NOTICES.md')"
+             Text="No license bundle in $(LicenseBundleDir): this publish output lacks third-party notices. Publish with -p:GenerateLicenseBundle=true (docs/licenses.md)." />
+    <ItemGroup>
+      <_LicenseBundleFile Include="$(LicenseBundleDir)/**/*" />
+      <ResolvedFileToPublish Include="@(_LicenseBundleFile)"
+                             RelativePath="licenses/%(RecursiveDir)%(Filename)%(Extension)"
+                             CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
 
 </Project>

@@ -6,8 +6,10 @@
 Input:  Trivy JSON from `--scanners license --list-all-pkgs --format json`:
           Python: trivy rootfs <site-packages dir with the pinned deps installed>
           .NET:   trivy fs <dir with packages.lock.json>, AFTER `dotnet restore`
-Output: THIRD_PARTY_NOTICES.md  the attribution file you ship with the product
-        license-verdicts.md     one row per dependency: OK / REVIEW / FORBIDDEN + what to do
+Output: license-verdicts.md     one row per dependency: OK / REVIEW / FORBIDDEN + what to do
+        --bundle-dir DIR        everything the licenses require us to ship, ready to copy
+                                into the image / publish output (see write_bundle)
+        --notices FILE          just THIRD_PARTY_NOTICES.md (the bundle includes it too)
 Exit:   1 if any dependency is FORBIDDEN (or REVIEW with --strict), else 0.
 
 Standard library only (Python 3.11+), so it runs on any runner without installing anything.
@@ -32,9 +34,12 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import os
 import re
+import shutil
 import sys
 import tomllib
+import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -58,9 +63,9 @@ FAMILIES = {
     ),
     "apache": (
         OK,
-        "Ship the license text (THIRD_PARTY_NOTICES.md, done). If the package has a NOTICE "
-        "file, copy its text into our NOTICE file ('Third-party NOTICE files'). If you MODIFY "
-        "its source, mark the changed files ('Modified by <us>, <year>').",
+        "Nothing to do: the license text and the package's NOTICE file (if any) are put into "
+        "the bundle automatically (THIRD_PARTY_NOTICE_FILES.txt). Only if you MODIFY its source: "
+        "mark the changed files ('Modified by <us>, <year>') and list them in NOTICE.",
     ),
     "public-domain": (
         OK,
@@ -68,8 +73,8 @@ FAMILIES = {
     ),
     "mpl": (
         REVIEW,
-        "File-level copyleft. Allowed unmodified, as a separate package: keep its license "
-        "text in THIRD_PARTY_NOTICES.md and say in NOTICE where its source is. If you MODIFY "
+        "File-level copyleft. Allowed unmodified, as a separate package; license text and source "
+        "link are generated (bundle: SOURCES.md). If you MODIFY "
         "any of its files, give the customer those files (only those) as source under the same "
         "license. Never copy its code into our files. Sign-off: add it to license-exceptions.toml.",
     ),
@@ -77,8 +82,8 @@ FAMILIES = {
         REVIEW,
         "Allowed only as a separate, replaceable library: reference the package as is "
         "(PackageReference / pip), don't copy its code into ours, don't patch it, don't ILMerge "
-        "or single-file-bundle it into our assembly. Ship the full LGPL text, say in NOTICE where "
-        "its source is, and if you modify it give the customer the modified source. Prefer a "
+        "or single-file-bundle it into our assembly. License texts and the source link are "
+        "generated (bundle: SOURCES.md); if you modify it, give the customer the modified source. Prefer a "
         "permissive alternative; otherwise sign off in license-exceptions.toml.",
     ),
     "weak-copyleft": (
@@ -267,15 +272,18 @@ def nuspec(pkg: tuple[str, Path] | None) -> dict:
     meta = {}
     for el in ET.parse(files[0]).getroot().iter():
         tag = el.tag.rsplit("}", 1)[-1]
-        if tag in ("license", "licenseUrl", "copyright", "authors") and el.text:
+        if tag in ("license", "licenseUrl", "copyright", "authors", "projectUrl") and el.text:
             meta[tag] = el.text.strip()
             if tag == "license":
                 meta["licenseType"] = el.get("type", "")
+        if tag == "repository" and el.get("url"):
+            meta["repository"], meta["commit"] = el.get("url"), el.get("commit", "")
     return meta
 
 
 def license_files(pkg: tuple[str, Path] | None, meta: dict) -> list[tuple[str, str]]:
-    """(name, text) of LICENSE/COPYING/NOTICE files shipped in the package."""
+    """(name, text) of LICENSE/COPYING/NOTICE files shipped in the package.
+    The name is relative to the package dir; write_bundle copies them verbatim."""
     if not pkg:
         return []
     kind, path = pkg
@@ -365,6 +373,7 @@ def load(report_path: Path, dirs: list[Path]) -> list[dict]:
     for (name, version), r in sorted(packages.items(), key=lambda kv: norm(kv[0][0])):
         pkg = find_package(dirs, name, version)
         meta = nuspec(pkg)
+        r["meta"], r["kind"] = meta, (pkg[0] if pkg else "")
         r["files"] = license_files(pkg, meta)
         r["copyright"] = copyrights(r["files"], meta, metadata_author(pkg, meta))
         if not r["licenses"]:
@@ -416,6 +425,118 @@ def apply_exceptions(rows: list[dict], path: Path | None) -> list[str]:
     return warnings
 
 
+# --- The bundle: what the licenses require us to ship ------------------------
+SPDX_TEXT_URL = "https://raw.githubusercontent.com/spdx/license-list-data/{ver}/text/{id}.txt"
+SOURCE_FAMILIES = {"lgpl", "mpl", "weak-copyleft"}  # licenses that oblige us to point at the source
+
+
+def license_text(spdx: str, cache: Path | None, spdx_version: str, offline: bool) -> str | None:
+    """Canonical license text from the SPDX License List (pinned version), cached on disk."""
+    if not re.fullmatch(r"[A-Za-z0-9.+-]+", spdx) or spdx.startswith("LicenseRef-"):
+        return None
+    if cache:
+        cached = cache / f"{spdx}.txt"
+        if cached.is_file():
+            return cached.read_text(encoding="utf-8")
+    if offline:
+        return None
+    url = SPDX_TEXT_URL.format(ver=spdx_version, id=spdx)
+    try:
+        with urllib.request.urlopen(url, timeout=20) as resp:  # noqa: S310 (fixed https host)
+            text = resp.read().decode("utf-8")
+    except OSError as exc:
+        print(f"::warning::Could not fetch the {spdx} text from {url}: {exc}")
+        return None
+    if cache:
+        cache.mkdir(parents=True, exist_ok=True)
+        (cache / f"{spdx}.txt").write_text(text, encoding="utf-8")
+    return text
+
+
+def source_link(r: dict) -> str:
+    """Where the customer can get the exact source of this version."""
+    meta = r.get("meta") or {}
+    if meta.get("repository"):
+        commit = meta.get("commit")
+        repo = meta["repository"].removesuffix(".git")
+        return f"{repo}/tree/{commit}" if commit and "github.com" in repo else meta["repository"]
+    if r.get("kind") == "python" or r["purl"].startswith("pkg:pypi/"):
+        return f"https://pypi.org/project/{r['name']}/{r['version']}/#files (sdist)"
+    if r["purl"].startswith("pkg:nuget/"):
+        return meta.get("projectUrl") or f"https://www.nuget.org/packages/{r['name']}/{r['version']}"
+    return ""
+
+
+def write_bundle(rows: list[dict], out: Path, product: str, cache: Path | None,
+                 spdx_version: str, offline: bool) -> None:
+    """Write every file the dependency licenses require us to ship, into one dir:
+
+      THIRD_PARTY_NOTICES.md       copyright + license per package (MIT/BSD/Apache: "include the notice")
+      third-party-licenses/<pkg>/  the package's own LICENSE/COPYING/NOTICE files, verbatim;
+                                   if it ships none, the canonical SPDX text of its license
+      THIRD_PARTY_NOTICE_FILES.txt every upstream NOTICE file concatenated (Apache-2.0 4(d))
+      SOURCES.md                   where to get the exact source of LGPL/MPL/EPL components
+      license-manifest.json        the same, machine-readable (for auditors / your portal)
+
+    The build copies the whole dir next to the binaries (Dockerfile, .csproj).
+    """
+    if out.exists():
+        shutil.rmtree(out)
+    lic_dir = out / "third-party-licenses"
+    lic_dir.mkdir(parents=True)
+    write_notices(rows, out / "THIRD_PARTY_NOTICES.md", product)
+    notice_parts, sources, manifest = [], [], []
+    for r in rows:
+        pdir = lic_dir / f"{r['name']}-{r['version']}"
+        pdir.mkdir()
+        shipped = []
+        for fname, text in r["files"]:
+            dest = pdir / fname
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(text, encoding="utf-8")
+            shipped.append(fname)
+            if Path(fname).name.upper().startswith("NOTICE"):
+                notice_parts.append(f"===== {r['name']} {r['version']} ({fname}) =====\n{text.rstrip()}\n")
+        needed = []
+        if not any(not Path(f).name.upper().startswith("NOTICE") for f in shipped):
+            needed += r["licenses"]  # the package ships no license text: use the canonical one
+        if any(l.startswith("LGPL-3.0") for l in r["licenses"]) and not any(
+                "GNU GENERAL PUBLIC LICENSE" in t[:2000] for _, t in r["files"]):
+            needed.append("GPL-3.0-only")  # LGPLv3 is GPLv3 plus exceptions: it must ship with both texts
+        for sid in dict.fromkeys(needed):
+            text = license_text(sid, cache, spdx_version, offline)
+            if text:
+                (pdir / f"{sid}.txt").write_text(text, encoding="utf-8")
+                shipped.append(f"{sid}.txt")
+        if not shipped:
+            (pdir / "MISSING.txt").write_text(
+                f"No license text found for {r['name']} {r['version']} ({' AND '.join(r['licenses']) or 'UNKNOWN'}).\n"
+                "Resolve before release: see docs/licenses.md.\n", encoding="utf-8")
+        link = source_link(r)
+        if r["family"] in SOURCE_FAMILIES:
+            sources.append(f"| {md_cell(r['name'])} | {r['version']} | {md_cell(' AND '.join(r['licenses']))} | {link} |")
+        manifest.append({
+            "name": r["name"], "version": r["version"], "purl": r["purl"], "licenses": r["licenses"],
+            "license_source": r["source"], "verdict": r["verdict"], "exception": r.get("exception", ""),
+            "copyright": r["copyright"], "files": [f"third-party-licenses/{pdir.name}/{f}" for f in shipped],
+            "source": link,
+        })
+    (out / "THIRD_PARTY_NOTICE_FILES.txt").write_text(
+        f"NOTICE files of third-party components in {product} (Apache-2.0, section 4(d)).\n\n"
+        + ("\n".join(notice_parts) if notice_parts else "None of the components ships a NOTICE file.\n"),
+        encoding="utf-8")
+    (out / "SOURCES.md").write_text("\n".join([
+        f"# Source code of copyleft components: {product}", "",
+        "These components are used unmodified, as separate libraries. Their licenses (LGPL, MPL, EPL...) "
+        "entitle you to their source code; it is available at the links below. If we modify one, the "
+        "modified source is provided with the product (see NOTICE, 'Modified third-party files').", "",
+        "| Package | Version | License | Source |", "|---|---|---|---|",
+        *(sources or ["| - | - | - | none: no copyleft components |"]), ""]), encoding="utf-8")
+    (out / "license-manifest.json").write_text(
+        json.dumps({"product": product, "components": manifest}, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8")
+
+
 def md_cell(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ")
 
@@ -423,7 +544,7 @@ def md_cell(text: str) -> str:
 def write_notices(rows: list[dict], out: Path, product: str) -> None:
     lines = [
         "<!-- GENERATED by scripts/license_report.py from a Trivy license report. Do not edit by hand. -->",
-        "<!-- Regenerate: see docs/licenses.md (\"Как обновить THIRD_PARTY_NOTICES.md\"). -->",
+        "<!-- Built at build time from what is actually installed: see docs/licenses.md. -->",
         f"# Third-party notices: {product}",
         "",
         "This product includes the third-party software listed below. Each component is the "
@@ -444,8 +565,8 @@ def write_notices(rows: list[dict], out: Path, product: str) -> None:
                 details += [f"<details><summary>{fname}</summary>", "", "```text", text.rstrip(), "```",
                             "", "</details>", ""]
         elif r["licenses"]:
-            details += [f"_The package ships no license file. License text: "
-                        f"https://spdx.org/licenses/{r['licenses'][0]}.html_", ""]
+            details += [f"_The package ships no license file. The canonical {r['licenses'][0]} text is in "
+                        f"third-party-licenses/{r['name']}-{r['version']}/._", ""]
         else:
             details += ["_License unknown: see the verdict table. Must be resolved before release._", ""]
     out.write_text("\n".join(lines + ["", "---", ""] + details), encoding="utf-8")
@@ -490,7 +611,12 @@ def main() -> int:
                          "NuGet cache (~/.nuget/packages). Enables copyright lines, license texts "
                          "and recovering licenses Trivy missed. Repeatable.")
     ap.add_argument("--product", default="devsecops-lab", help="name used in the headings")
-    ap.add_argument("--notices", type=Path, default=Path("THIRD_PARTY_NOTICES.md"))
+    ap.add_argument("--notices", type=Path, help="write THIRD_PARTY_NOTICES.md here")
+    ap.add_argument("--bundle-dir", type=Path, help="write the full license bundle here (see write_bundle)")
+    ap.add_argument("--license-texts", type=Path, default=Path(os.environ.get("LICENSE_TEXTS_CACHE", ".cache/license-texts")),
+                    help="cache dir for canonical SPDX license texts")
+    ap.add_argument("--spdx-version", default="v3.29.0", help="SPDX license-list-data tag the texts come from")
+    ap.add_argument("--offline", action="store_true", help="don't download license texts, use the cache only")
     ap.add_argument("--verdicts", type=Path, default=Path("license-verdicts.md"))
     ap.add_argument("--summary", type=Path, help="append the verdict table here (e.g. $GITHUB_STEP_SUMMARY)")
     ap.add_argument("--exceptions", type=Path, default=Path("license-exceptions.toml"),
@@ -501,7 +627,10 @@ def main() -> int:
     rows = load(args.report, args.packages_dir)
     for w in apply_exceptions(rows, args.exceptions):
         print(f"::warning::{w}")
-    write_notices(rows, args.notices, args.product)
+    if args.notices:
+        write_notices(rows, args.notices, args.product)
+    if args.bundle_dir:
+        write_bundle(rows, args.bundle_dir, args.product, args.license_texts, args.spdx_version, args.offline)
     table = write_verdicts(rows, args.verdicts, args.product)
     if args.summary:
         with args.summary.open("a", encoding="utf-8") as fh:

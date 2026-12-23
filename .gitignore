@@ -20,3 +20,5 @@ license-verdicts.md
 bin
 lib
 db
+build/
+.cache/

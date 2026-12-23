@@ -4,10 +4,46 @@ SPDX-License-Identifier: MIT
 -->
 # Лицензии зависимостей: политика и что делать разработчику
 
-Коротко: CI сканирует зависимости, определяет лицензию каждой и ставит вердикт
-**✅ OK / ⚠️ REVIEW / ⛔ FORBIDDEN** с конкретным действием. Таблица вердиктов в
-*Actions → License compliance → Summary*, полный отчёт в артефактах
-`license-report-python` и `license-report-dotnet`.
+Коротко: при каждой сборке автоматически происходят две вещи.
+
+1. **Ревью.** Для каждой зависимости определяется лицензия и ставится вердикт
+   **✅ OK / ⚠️ REVIEW / ⛔ FORBIDDEN** с конкретным действием. На FORBIDDEN сборка падает.
+2. **Выполнение требований.** Собирается *license bundle*: всё, что лицензии требуют
+   передать вместе с продуктом. Он кладётся **внутрь поставки** (образ, `dotnet publish`).
+   Руками ничего не копируется и не коммитится.
+
+Обе вещи делает одна команда, `scripts/license-bundle.sh python|dotnet`. Её вызывают и CI,
+и `Dockerfile`, и `.csproj`, поэтому проверяется ровно то, что уходит клиенту. Таблица
+вердиктов в *Actions → License compliance → Summary*, bundle в артефактах
+`license-bundle-python` и `license-bundle-dotnet`.
+
+### Что лежит в license bundle
+
+| Файл | Какое требование закрывает |
+|---|---|
+| `THIRD_PARTY_NOTICES.md` | MIT/BSD/Apache: «сохранить копирайт и текст лицензии». Пакет, версия, лицензия, копирайт, полный текст |
+| `third-party-licenses/<пакет>-<версия>/` | оригинальные `LICENSE`/`COPYING`/`NOTICE` из пакета дословно. Если пакет их не содержит, канонический текст из SPDX License List (версия закреплена). Для LGPL-3.0 дополнительно текст GPL-3.0 (LGPLv3 = GPLv3 + исключения) |
+| `THIRD_PARTY_NOTICE_FILES.txt` | Apache-2.0, п. 4(d): все `NOTICE`-файлы зависимостей подряд |
+| `SOURCES.md` | LGPL/MPL/EPL: где взять исходники ровно этих версий (из `<repository commit>` в nuspec или sdist на PyPI) |
+| `license-manifest.json` | то же самое машиночитаемо: для аудита, портала клиента, сравнения релизов |
+
+Куда попадает: образ, `/usr/share/doc/devsecops-lab/` (стадия `licenses` в `Dockerfile`);
+.NET, папка `licenses/` в выводе `dotnet publish -p:GenerateLicenseBundle=true`. Рядом всегда
+наши `LICENSE` и `NOTICE`.
+
+### Что автоматизировать нельзя (и почему)
+
+| Что | Почему | Кто делает |
+|---|---|---|
+| Решение по REVIEW (LGPL, MPL) и UNKNOWN | нужен человек, который подтвердит «используем без изменений, как отдельную библиотеку» или найдёт лицензию вручную | ревьюер: запись в `license-exceptions.toml` в PR |
+| Исключение для GPL/AGPL/SSPL, покупка коммерческой лицензии | юридическое и денежное решение | юристы / закупка; номер договора в `license-exceptions.toml` |
+| Исходники **изменённых** copyleft-файлов | скрипт не знает, что вы патчили пакет | разработчик: раздел *Modified third-party files* в `NOTICE` и сами исходники в поставке |
+| Выбор лицензии у dual-licensed пакетов (`MIT OR GPL`) | Trivy теряет оператор OR/AND, скрипт берёт худший вариант | ревьюер фиксирует выбор в `license-exceptions.toml` |
+| Проверка, что метаданные не врут | пакет может заявить MIT, а внутри содержать чужой GPL-код | выборочно при ревью новых зависимостей; полностью только SCA со сканированием исходников (ScanCode, FOSSA, Black Duck) |
+| Пакеты ОС в базовом образе | их лицензии уже лежат в образе (`/usr/share/doc/*/copyright`), а исходники надо предлагать отдельно | ссылка на snapshot.debian.org в `NOTICE` (раздел 8); меньше пакетов в chiseled/distroless-образах |
+| Лицензии на **использование** dev-инструментов (FluentAssertions 8, Xceed) | они не попадают в поставку, сборка их не видит | при добавлении пакета в тестовый проект |
+
+В репозитории два «продукта», на которых это показано:
 
 В репозитории два «продукта», на которых это показано:
 
@@ -16,7 +52,8 @@ SPDX-License-Identifier: MIT
 | Зависимости | `app/requirements.txt` (все транзитивные закреплены) | `LicenseDemo.csproj` + `packages.lock.json` |
 | Откуда Trivy берёт лицензии | `METADATA` установленных пакетов | `.nuspec` в кэше NuGet после `dotnet restore` |
 | Второе мнение | — | `nuget-license` (строгий allowlist) |
-| Куда кладём notices | образ: `/usr/share/doc/devsecops-lab/` | рядом с `.dll` при `dotnet publish` |
+| Где собирается bundle | стадия `licenses` в `Dockerfile` | target `GenerateLicenseBundle` в `.csproj` |
+| Куда кладётся | образ: `/usr/share/doc/devsecops-lab/` | `licenses/` рядом с `.dll` |
 
 ## 1. Почему это вообще важно для нас
 
@@ -26,7 +63,7 @@ SPDX-License-Identifier: MIT
 лицензии ставят «при передаче копии»:
 
 - permissive (MIT, BSD, Apache) требуют передать **копирайт и текст лицензии** вместе
-  с продуктом. Это и есть `THIRD_PARTY_NOTICES.md`;
+  с продуктом. Это и есть license bundle;
 - copyleft (GPL, AGPL) требует отдать клиенту **исходники всего продукта** под той же
   лицензией. Для закрытого продукта это неприемлемо;
 - «SaaS-лазейка» (GPL не срабатывает, если софт крутится только на наших серверах) к
@@ -50,26 +87,21 @@ SPDX-License-Identifier: MIT
 ## 3. Что делать разработчику: по вердиктам
 
 ### ✅ OK: MIT, BSD, ISC и т.п.
-Ничего. Копирайт и текст лицензии попадают в `THIRD_PARTY_NOTICES.md` автоматически.
-Единственное правило: если поменялись зависимости, перегенерировать файл (раздел 6) и
-закоммитить его в том же PR. Иначе job упадёт на шаге *THIRD_PARTY_NOTICES.md is up to date*.
+Ничего. Копирайт и текст лицензии попадают в bundle и в поставку автоматически, при
+каждой сборке, для тех версий, которые реально собраны.
 
 ### ✅ OK: Apache-2.0
-1. Текст лицензии: уже в `THIRD_PARTY_NOTICES.md`.
-2. Если в пакете есть файл **`NOTICE`**, его текст нужно дословно скопировать в наш
-   `NOTICE`, в раздел *Third-party NOTICE files*:
-   ```text
-   ### Some.Package 1.2.3 (Apache-2.0)
-   <дословный текст NOTICE из пакета>
-   ```
-3. Если **изменяете** исходники пакета (форк, патч): в начале каждого изменённого файла
+1. Текст лицензии и `NOTICE`-файл пакета (если есть) собираются автоматически:
+   `third-party-licenses/` и `THIRD_PARTY_NOTICE_FILES.txt`. Пример из теста: iText кладёт
+   пять `NOTICE_*.txt`, все пять попадают в bundle.
+2. Если **изменяете** исходники пакета (форк, патч): в начале каждого изменённого файла
    `// Modified by <компания>, 2026: <что изменено>`, и перечислить файлы в разделе
    *Modified third-party files* нашего `NOTICE`.
 
 ### ⚠️ REVIEW: MPL-2.0 (пример: `certifi`)
 Copyleft на уровне файла.
-- Можно использовать **без изменений** как отдельный пакет. В `NOTICE` (раздел *MPL-2.0
-  components*) указать, где исходники.
+- Можно использовать **без изменений** как отдельный пакет. Текст лицензии и ссылка на
+  исходники (`SOURCES.md`) генерируются сами.
 - Если **изменили** какой-то файл пакета, отдать клиенту исходники **этих файлов** под MPL-2.0.
 - Нельзя копировать код из пакета в свои файлы.
 - Ревьюер подтверждает «используем без изменений» и добавляет запись в
@@ -81,8 +113,7 @@ Copyleft на уровне файла.
 - **не** копировать код к себе, **не** патчить, **не** склеивать в нашу сборку
   (ILMerge, Costura.Fody, `PublishSingleFile` с встраиванием, `PublishAot`), потому что
   клиент должен иметь возможность заменить библиотеку своей версией;
-- полный текст LGPL положить в поставку; в `NOTICE` (раздел *LGPL components*) указать,
-  где исходники библиотеки;
+- текст LGPL (и GPL-3.0 для LGPL-3.0) и ссылка на исходники попадают в bundle сами;
 - если изменили библиотеку, отдать клиенту изменённые исходники.
 
 Сначала поищите permissive-замену (скрипт подсказывает в колонке *What to do*). В этом
@@ -127,8 +158,8 @@ Copyleft на уровне файла.
 
 | Job | Что делает | Падает, когда |
 |---|---|---|
-| Dependency licenses (Python) | `pip install --only-binary --no-deps --target` → `trivy rootfs --scanners license` → скрипт | FORBIDDEN; устаревший `THIRD_PARTY_NOTICES.md` |
-| Dependency licenses (.NET) | `dotnet restore --locked-mode` → `trivy fs --scanners license` → скрипт → `nuget-license` | FORBIDDEN; устаревший notices; лицензия не из allowlist в nuget-license |
+| Dependency licenses (Python) | `license-bundle.sh python` (`pip install --only-binary --no-deps --target` → `trivy rootfs` → скрипт), затем `docker build --target licenses`, чтобы проверить стадию Dockerfile | FORBIDDEN |
+| Dependency licenses (.NET) | `dotnet publish -p:GenerateLicenseBundle=true` (внутри: `license-bundle.sh dotnet` = `restore --locked-mode` → `trivy fs` → скрипт; bundle в `publish/licenses/`), затем `nuget-license` | FORBIDDEN; лицензия не из allowlist в nuget-license |
 | REUSE lint | проверяет, что у **каждого нашего** файла указаны копирайт и лицензия | файл без SPDX-информации |
 | Dependency review (в `pr-security.yml`) | на PR: новые зависимости с лицензией не из `allow-licenses` | PR **добавляет** такую зависимость |
 
@@ -193,30 +224,32 @@ expires = 2027-06-30          # после даты исключение пер�
 нельзя применить к GPL/AGPL/SSPL. Для .NET-гейта nuget-license то же решение дублируется в
 `dotnet/nuget-license/ignored-packages.json`.
 
-## 6. Как обновить THIRD_PARTY_NOTICES.md
-
-Проще всего: скачать артефакт `license-report-*` упавшего job и закоммитить из него
-`license-report/THIRD_PARTY_NOTICES.md`. Локально:
+## 6. Как это запускается (и локально тоже)
 
 ```bash
-# Python (нужен trivy 0.77.0: версия закреплена, чтобы файл не «плыл»)
-python3 -m pip install --no-deps --only-binary=:all: --target /tmp/sp -r app/requirements.txt
-trivy rootfs --scanners license --list-all-pkgs --format json -o /tmp/py.json /tmp/sp
-python3 scripts/license_report.py /tmp/py.json --product "devsecops-lab (Python app)" \
-  --packages-dir /tmp/sp --notices THIRD_PARTY_NOTICES.md --verdicts /tmp/verdicts.md
+# нужны trivy 0.77.0 и python3 >= 3.11; для .NET ещё .NET SDK
+scripts/license-bundle.sh python     # → build/license-bundle/python/  (+ python.report/: вердикты, сырой JSON Trivy)
+scripts/license-bundle.sh dotnet     # → build/license-bundle/dotnet/
 
-# .NET
-(cd dotnet/LicenseDemo && dotnet restore --locked-mode)
-trivy fs --scanners license --list-all-pkgs --skip-dirs '**/bin,**/obj' --format json -o /tmp/dn.json dotnet
-(cd dotnet/LicenseDemo && python3 ../../scripts/license_report.py /tmp/dn.json \
-  --product "LicenseDemo (.NET sample)" --packages-dir ~/.nuget/packages \
-  --exceptions ../../license-exceptions.toml --notices THIRD_PARTY_NOTICES.md --verdicts /tmp/verdicts.md)
+docker build -t devsecops-lab:local .                                         # стадия licenses делает то же внутри сборки
+dotnet publish dotnet/LicenseDemo -c Release -o out -p:GenerateLicenseBundle=true   # bundle в out/licenses/
 ```
 
-Файл должен попадать в поставку:
-- **образ**: `COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md /usr/share/doc/devsecops-lab/` в `Dockerfile`;
-- **.NET**: в `.csproj` элементы `<None Include="THIRD_PARTY_NOTICES.md" CopyToPublishDirectory="PreserveNewest" />`
-  (и `LICENSE`, `NOTICE` через `Link`). `dotnet publish` кладёт их рядом с `.dll`.
+Как это встроено в сборку:
+
+- **Dockerfile.** Стадия `licenses` (образ Trivy + `python:3.13-slim`, оба по digest) запускает
+  `license-bundle.sh python`; финальная стадия делает
+  `COPY --from=licenses /license-bundle/ /usr/share/doc/devsecops-lab/`. Запрещённая
+  лицензия = `docker build` падает. Bundle всегда соответствует `requirements.txt`, из
+  которого собран образ.
+- **.csproj.** Target `GenerateLicenseBundle` (перед `ComputeResolvedFilesToPublishList`)
+  вызывает скрипт, target `PublishLicenseBundle` добавляет файлы bundle в
+  `ResolvedFileToPublish` с путём `licenses/...`. Без `-p:GenerateLicenseBundle=true` publish
+  проходит, но с warning «в поставке нет third-party notices». Так локальная сборка не требует
+  trivy, а релизная (в CI) всегда с bundle.
+- Тексты лицензий SPDX скачиваются из `spdx/license-list-data` (тег закреплён, `--spdx-version`)
+  и кэшируются (`LICENSE_TEXTS_CACHE`, по умолчанию `.cache/license-texts`). `--offline`
+  запрещает сеть.
 
 ## 7. Наш собственный код: LICENSE, NOTICE, SPDX, REUSE
 
@@ -224,8 +257,8 @@ trivy fs --scanners license --list-all-pkgs --skip-dirs '**/bin,**/obj' --format
 |---|---|
 | `LICENSE` | лицензия нашего кода (здесь MIT, у закрытого продукта будет коммерческий EULA). GitHub показывает её в шапке репо |
 | `LICENSES/MIT.txt` | тексты всех используемых лицензий в формате REUSE |
-| `NOTICE` | наш копирайт + обязательные чужие NOTICE (Apache), где взять исходники (LGPL/MPL), список изменённых чужих файлов |
-| `THIRD_PARTY_NOTICES.md` | генерируется: копирайты и тексты лицензий всех зависимостей |
+| `NOTICE` | наш копирайт, указатель на bundle, список **изменённых** чужих файлов (единственное, что ведёт человек), исходники пакетов ОС |
+| license bundle | **не коммитится**, генерируется при каждой сборке (раздел «Что лежит в license bundle») |
 | `REUSE.toml` | лицензия по умолчанию для файлов, куда нельзя вписать заголовок (JSON, lock-файлы) |
 | `license-exceptions.toml` | подписанные исключения |
 
@@ -282,10 +315,11 @@ copyleft их лицензий на продукт не распространя
    nuget-license. Dependency review упадёт, только если GitHub знает лицензию пакета: на
    UNKNOWN он лишь предупреждает. Ещё одна причина не полагаться на один инструмент.
 2. То же с `EPPlus` 4.5.3.3 (⚠️ LGPL) и с 8.x (⛔ PolyForm Noncommercial).
-3. Добавьте в `app/requirements.txt` пакет под GPL (например, `pylint`) и перегенерируйте.
+3. Добавьте в `app/requirements.txt` пакет под GPL (например, `pylint`) и запустите
+   `scripts/license-bundle.sh python` или `docker build`.
    Обратите внимание, что Trivy пометит его `restricted`, а наша политика FORBIDDEN.
 4. Обновите `requests` до актуальной версии (это заодно чинит CVE): `chardet` уйдёт, ⚠️
-   исчезнет, а job попросит перегенерировать `THIRD_PARTY_NOTICES.md`.
+   исчезнет, а в bundle сам пропадёт текст LGPL и строка в `SOURCES.md`.
 5. Поменяйте `expires` у исключения `certifi` на прошедшую дату: снова ⚠️ REVIEW.
 
 ## 11. Шпаргалка для собеседования
@@ -300,8 +334,12 @@ copyleft их лицензий на продукт не распространя
   два инструмента и ручное ревью исключений.
 - **Лицензии меняются между версиями** (EPPlus, PDFsharp, NPOI, FluentAssertions): проверка
   на каждом PR и исключения, привязанные к версии.
-- **Обязательства — это файлы:** `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md` в поставке,
-  SPDX-заголовки в коде, `reuse lint` в CI.
+- **Обязательства — это файлы, и они собираются вместе с продуктом:** notices, тексты
+  лицензий, чужие NOTICE, ссылки на исходники генерируются из того, что реально в сборке
+  (стадия Dockerfile, MSBuild target), а не коммитятся руками. Плюс SPDX-заголовки в нашем
+  коде и `reuse lint` в CI.
+- **Автоматизируется сбор и проверка, а не решения.** Исключения, покупка лицензий,
+  изменённые copyleft-файлы и dual-license остаются за людьми, но записываются в коде.
 - **Supply chain:** Dependabot `cooldown: default-days: 7` не предлагает версию, пока ей нет
   недели. Большинство вредоносных релизов (угнанные аккаунты мейнтейнеров) отзывают за
   несколько дней.

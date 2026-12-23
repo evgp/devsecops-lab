@@ -4,5 +4,6 @@
 terraform
 k8s
 *.md
-# ...except the license files that must ship with the product
-!THIRD_PARTY_NOTICES.md
+build
+dotnet
+.cache

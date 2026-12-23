@@ -9,11 +9,3 @@ path = ["**"]
 precedence = "closest"   # an SPDX header inside a file wins over this default
 SPDX-FileCopyrightText = "2026 evgp <https://github.com/evgp>"
 SPDX-License-Identifier = "MIT"
-
-# Generated from third-party metadata: the copyright inside belongs to the
-# respective authors, the file itself is a compilation we publish under MIT.
-[[annotations]]
-path = "THIRD_PARTY_NOTICES.md"
-precedence = "override"
-SPDX-FileCopyrightText = "2026 evgp <https://github.com/evgp>"
-SPDX-License-Identifier = "MIT"
