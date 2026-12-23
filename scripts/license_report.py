@@ -39,6 +39,7 @@ import re
 import shutil
 import sys
 import tomllib
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -459,7 +460,8 @@ def source_link(r: dict) -> str:
     if meta.get("repository"):
         commit = meta.get("commit")
         repo = meta["repository"].removesuffix(".git")
-        return f"{repo}/tree/{commit}" if commit and "github.com" in repo else meta["repository"]
+        on_github = urllib.parse.urlsplit(repo).hostname in ("github.com", "www.github.com")
+        return f"{repo}/tree/{commit}" if commit and on_github else meta["repository"]
     if r.get("kind") == "python" or r["purl"].startswith("pkg:pypi/"):
         return f"https://pypi.org/project/{r['name']}/{r['version']}/#files (sdist)"
     if r["purl"].startswith("pkg:nuget/"):
