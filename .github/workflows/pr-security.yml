@@ -49,7 +49,19 @@ jobs:
       - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high
-          deny-licenses: AGPL-3.0, GPL-3.0
+          # Licenses: an ALLOWLIST, not a denylist. A denylist lets through every
+          # license nobody thought of (SSPL, Polyform Noncommercial, BUSL...); an
+          # allowlist fails closed. (deny-licenses is also deprecated in this action.)
+          # Same "OK" set as scripts/license_report.py. LGPL/MPL are not here on
+          # purpose: a PR that adds one fails and needs a review (docs/licenses.md).
+          allow-licenses: >-
+            MIT, MIT-0, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, MS-PL,
+            Unlicense, CC0-1.0, PSF-2.0, Python-2.0, 0BSD
+          # Reviewed exceptions by package URL. CI tools aren't shipped to the
+          # customer, so their license doesn't bind our product: the REUSE action
+          # is GPL-3.0 and that's fine for running it in a workflow.
+          allow-dependencies-licenses: >-
+            pkg:githubactions/fsfe/reuse-action
           show-patched-versions: true
 
   checkov:

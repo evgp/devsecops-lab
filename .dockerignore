@@ -4,3 +4,6 @@
 terraform
 k8s
 *.md
+build
+dotnet
+.cache

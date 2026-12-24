@@ -1,0 +1,150 @@
+# License compliance, automated end to end. Policy and what developers do on each
+# verdict: docs/licenses.md
+#
+# Two things happen for every dependency, with no manual step:
+#   1. REVIEW: find its license, judge it against the policy (OK / REVIEW / FORBIDDEN),
+#      fail on FORBIDDEN, show what to do in the job summary.
+#   2. OBLIGATIONS: build the files its license requires us to ship (notices with
+#      copyrights, original license texts, Apache NOTICE files, source links for
+#      LGPL/MPL) and put them INTO the deliverable: the image and the publish output.
+#
+# Both are done by scripts/license-bundle.sh. The same script runs in the Dockerfile
+# (stage "licenses") and in `dotnet publish -p:GenerateLicenseBundle=true`, so what
+# CI checks is exactly what ships. Nothing generated is committed.
+#
+#   python-licenses  Python app: bundle + gate, and the Dockerfile's licenses stage
+#   dotnet-licenses  .NET sample: publish with the bundle + gate, nuget-license as a
+#                    second, strict allowlist gate
+#   reuse            OUR files: does each one say who owns it and under which license?
+#   (dependency-review in pr-security.yml: does this PR ADD a dependency whose license
+#    isn't on the allowlist? Works from GitHub's dependency graph, no install.)
+name: License compliance
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: license-compliance-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TRIVY_VERSION: v0.77.0 # same version as the Dockerfile's trivy stage
+
+jobs:
+  python-licenses:
+    name: Dependency licenses (Python)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+
+      # Fails on FORBIDDEN (GPL/AGPL/SSPL, non-commercial, unknown). REVIEW (LGPL, MPL)
+      # is a warning until signed off in license-exceptions.toml. Verdicts go to the
+      # job summary, the bundle to the artifact below.
+      - name: Review licenses + build the license bundle
+        run: scripts/license-bundle.sh python build/license-bundle/python
+
+      # The same script inside the image build: proves the Dockerfile stage works on
+      # every PR, not only when main is built and pushed.
+      - name: Dockerfile licenses stage
+        run: docker build --target licenses --tag license-bundle:pr .
+
+      - name: Upload license bundle
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: license-bundle-python
+          path: build/license-bundle/
+          retention-days: 30
+
+  dotnet-licenses:
+    name: Dependency licenses (.NET)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      - uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+
+      # GenerateLicenseBundle=true makes the .csproj run scripts/license-bundle.sh
+      # before publishing (the publish fails on a FORBIDDEN license) and put the
+      # bundle under publish/licenses/. This output is what a release would ship.
+      - name: Publish with the license bundle
+        run: dotnet publish dotnet/LicenseDemo -c Release -o publish -p:GenerateLicenseBundle=true
+
+      - name: Show what ships
+        run: |
+          {
+            echo "### Shipped license files (publish/)"
+            echo '```'
+            (cd publish && find LICENSE NOTICE licenses -type f | sort)
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Second opinion, the .NET-native way: nuget-license walks the whole tree (-t),
+      # resolves license expressions, files and URLs, and fails (exit code = number of
+      # violations) on anything not in allowed-licenses.json. Strict allowlist: LGPL
+      # and MPL fail here until added to ignored-packages.json after review.
+      - name: nuget-license (allowlist gate)
+        working-directory: dotnet/LicenseDemo
+        env:
+          NUGET_LICENSE_VERSION: 4.0.21
+        run: |
+          dotnet tool install --global nuget-license --version "$NUGET_LICENSE_VERSION"
+          cfg="$GITHUB_WORKSPACE/dotnet/nuget-license"
+          nuget-license -i LicenseDemo.csproj -t \
+            -a "$cfg/allowed-licenses.json" \
+            -mapping "$cfg/url-mappings.json" \
+            -ignore "$cfg/ignored-packages.json" \
+            -o Markdown -fo "$RUNNER_TEMP/nuget-license.md" || status=$?
+          { echo "### nuget-license"; cat "$RUNNER_TEMP/nuget-license.md"; } >> "$GITHUB_STEP_SUMMARY"
+          exit "${status:-0}"
+
+      - name: Upload publish output with licenses
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: license-bundle-dotnet
+          path: |
+            publish/LICENSE
+            publish/NOTICE
+            publish/licenses/
+            build/license-bundle/dotnet.report/
+          retention-days: 30
+
+  reuse:
+    name: Our own licensing (REUSE lint)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Fails if any file has no copyright/license info (SPDX header or REUSE.toml),
+      # or uses a license whose text isn't in LICENSES/. The action itself is GPL-3.0:
+      # fine, running a tool in CI is not distributing it.
+      - uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5 # v6.0.0

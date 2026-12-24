@@ -1,0 +1,63 @@
+<!--
+SPDX-FileCopyrightText: 2026 evgp <https://github.com/evgp>
+SPDX-License-Identifier: MIT
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <!-- Our own license, written into the package metadata (what the scanners of OUR customers read). -->
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <!-- packages.lock.json pins direct AND transitive versions. Trivy scans it;
+         CI restores with locked mode, so the lock file is what actually ships. -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />        <!-- MIT -->
+    <PackageReference Include="Polly" Version="8.9.1" />                   <!-- BSD-3-Clause, pulls Polly.Core -->
+    <PackageReference Include="Serilog.Sinks.Console" Version="6.1.2" />   <!-- Apache-2.0, pulls Serilog -->
+    <!-- "Break it" exercises, see docs/licenses.md. Uncomment one in a PR:
+    <PackageReference Include="itext7" Version="9.4.0" />          AGPL-3.0: FORBIDDEN
+    <PackageReference Include="EPPlus" Version="4.5.3.3" />        LGPL: REVIEW (old EPPlus, before the license change)
+    <PackageReference Include="EPPlus" Version="8.2.1" />          Polyform Noncommercial / commercial: license file, no SPDX id
+    -->
+  </ItemGroup>
+
+  <!-- License compliance, automated: `dotnet publish -p:GenerateLicenseBundle=true`
+       1) runs scripts/license-bundle.sh: reviews every dependency license (fails the
+          publish on a FORBIDDEN one) and builds the files those licenses require;
+       2) puts that bundle into the publish output under licenses/, next to our
+          LICENSE and NOTICE. So the zip/image the customer gets always carries
+          notices for exactly the packages in it. CI sets the property; locally it
+          needs trivy and python3 (docs/licenses.md). -->
+  <PropertyGroup>
+    <GenerateLicenseBundle Condition="'$(GenerateLicenseBundle)' == ''">false</GenerateLicenseBundle>
+    <LicenseBundleDir>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/../../build/license-bundle/dotnet'))</LicenseBundleDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="../../LICENSE" Link="LICENSE" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../NOTICE" Link="NOTICE" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Target Name="GenerateLicenseBundle" BeforeTargets="ComputeResolvedFilesToPublishList"
+          Condition="'$(GenerateLicenseBundle)' == 'true'">
+    <Exec Command="bash &quot;$(MSBuildProjectDirectory)/../../scripts/license-bundle.sh&quot; dotnet &quot;$(LicenseBundleDir)&quot;" />
+  </Target>
+
+  <Target Name="PublishLicenseBundle" AfterTargets="ComputeResolvedFilesToPublishList">
+    <Warning Condition="!Exists('$(LicenseBundleDir)/THIRD_PARTY_NOTICES.md')"
+             Text="No license bundle in $(LicenseBundleDir): this publish output lacks third-party notices. Publish with -p:GenerateLicenseBundle=true (docs/licenses.md)." />
+    <ItemGroup>
+      <_LicenseBundleFile Include="$(LicenseBundleDir)/**/*" />
+      <ResolvedFileToPublish Include="@(_LicenseBundleFile)"
+                             RelativePath="licenses/%(RecursiveDir)%(Filename)%(Extension)"
+                             CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+
+</Project>

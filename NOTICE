@@ -1,0 +1,41 @@
+devsecops-lab
+Copyright (c) 2026 evgp <https://github.com/evgp>
+
+This product is licensed under the MIT License (see LICENSE).
+
+-------------------------------------------------------------------------------
+Third-party software
+-------------------------------------------------------------------------------
+This product includes third-party software. Everything their licenses require
+us to ship is generated at build time from the packages actually included
+(scripts/license-bundle.sh) and placed next to this file:
+
+  THIRD_PARTY_NOTICES.md        each component: version, license, copyright,
+                                full license text
+  third-party-licenses/         the components' own LICENSE/COPYING/NOTICE
+                                files, verbatim (or the canonical SPDX text if
+                                a component ships none)
+  THIRD_PARTY_NOTICE_FILES.txt  all upstream NOTICE files (Apache-2.0, 4(d))
+  SOURCES.md                    where to get the source code of the LGPL/MPL
+                                components, at the exact versions shipped
+  license-manifest.json         the same, machine-readable
+
+In the container image these are in /usr/share/doc/devsecops-lab/; in the .NET
+publish output, in licenses/.
+
+-------------------------------------------------------------------------------
+Modified third-party files
+-------------------------------------------------------------------------------
+Apache-2.0 4(b), MPL-2.0 3.1 and LGPL require us to say which third-party
+files we changed. This is the one list a person keeps: add every file you
+modify here, and put "Modified by <who>, <year>: <what>" at its top.
+
+Currently: none. All third-party components are used unmodified.
+
+-------------------------------------------------------------------------------
+Operating system packages (container image)
+-------------------------------------------------------------------------------
+The container image also contains Debian packages from the base image, some
+under GPL/LGPL. They are separate programs (aggregation, not linking), each
+with its license in /usr/share/doc/<package>/copyright. Their source code is
+available from https://snapshot.debian.org/ for the exact versions shipped.

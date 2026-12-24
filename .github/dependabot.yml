@@ -8,6 +8,11 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Supply-chain cooldown: don't propose a version until it has been public for
+    # 7 days. Most malicious releases (hijacked maintainer accounts, typosquats)
+    # are caught and yanked within days, before the cooldown ends.
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ["*"]

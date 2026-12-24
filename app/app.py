@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 evgp <https://github.com/evgp>
+# SPDX-License-Identifier: MIT
 """A deliberately tiny Flask app used as a target for the DevSecOps pipeline.
 
 It is NOT meant to be a good web app. It exists so that every scanner in the
